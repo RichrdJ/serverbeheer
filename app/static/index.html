@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ServerBeheer</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header>
+    <h1>ServerBeheer</h1>
+    <span id="summary" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="btn-check-all">Alles controleren</button>
+    <button id="btn-add" class="primary">Server toevoegen</button>
+    <button id="btn-import" hidden>Importeren uit VMware</button>
+    <button id="btn-vmware">VMware</button>
+    <button id="btn-password" class="ghost">Wachtwoord wijzigen</button>
+    <button id="btn-logout" class="ghost">Uitloggen</button>
+  </header>
+
+  <main>
+    <p id="err" class="error" hidden></p>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Server</th><th>Besturingssysteem</th><th>Status</th><th>Updates</th>
+            <th>Herstart</th><th>Laatste controle</th><th>Acties</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <dialog id="dlg-server">
+    <form id="form-server">
+      <h2 id="form-title">Server toevoegen</h2>
+      <label>Naam <input name="name" required maxlength="80"></label>
+      <label>Besturingssysteem
+        <select name="os">
+          <option value="ubuntu">Ubuntu / Debian (SSH)</option>
+          <option value="windows">Windows (WinRM)</option>
+        </select>
+      </label>
+      <div class="row">
+        <label class="grow">Hostnaam of IP <input name="host" required></label>
+        <label class="port">Poort <input name="port" type="number" min="1" max="65535"></label>
+      </div>
+      <label>Gebruikersnaam <input name="username" required autocomplete="off"></label>
+      <label id="f-auth">Inlogmethode
+        <select name="auth">
+          <option value="password">Wachtwoord</option>
+          <option value="key">SSH private key</option>
+        </select>
+      </label>
+      <label><span id="pw-label">Wachtwoord</span>
+        <input name="password" type="password" autocomplete="new-password">
+      </label>
+      <label id="f-key">Private key (zonder wachtwoordzin)
+        <textarea name="private_key" rows="5" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+      </label>
+      <div id="f-winrm">
+        <label class="check"><input name="winrm_ssl" type="checkbox"> HTTPS gebruiken (poort 5986)</label>
+        <label class="check"><input name="winrm_verify" type="checkbox"> Certificaat controleren</label>
+      </div>
+      <label class="check"><input name="snapshot" type="checkbox" checked> VMware-snapshot maken vóór updaten</label>
+      <label>VM-naam in VMware
+        <input name="vm_name" maxlength="120" placeholder="leeg = automatisch zoeken op IP of servernaam">
+      </label>
+      <p id="form-hint" class="muted small"></p>
+      <p id="form-err" class="error" hidden></p>
+      <div class="buttons">
+        <button type="button" id="btn-hostkey" class="ghost" hidden>Host key resetten</button>
+        <span class="spacer"></span>
+        <button type="button" id="btn-cancel">Annuleren</button>
+        <button type="submit" class="primary">Opslaan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-vmware">
+    <form id="form-vmware">
+      <h2>VMware-koppeling</h2>
+      <p class="muted small">Met deze koppeling maakt ServerBeheer een snapshot van de VM voordat updates worden
+        geïnstalleerd. Mislukt de snapshot, dan wordt er niet geüpdatet.</p>
+      <div class="row">
+        <label class="grow">vCenter of ESXi-host <input name="host" required></label>
+        <label class="port">Poort <input name="port" type="number" min="1" max="65535" placeholder="443"></label>
+      </div>
+      <label>Gebruikersnaam <input name="username" required autocomplete="off" placeholder="administrator@vsphere.local"></label>
+      <label>Wachtwoord <input name="password" type="password" autocomplete="new-password"></label>
+      <label class="check"><input name="verify" type="checkbox"> Certificaat controleren</label>
+      <label class="check"><input name="cleanup" type="checkbox" checked> Eerdere ServerBeheer-snapshots van de VM eerst verwijderen</label>
+      <p id="vm-msg" class="small" hidden></p>
+      <div class="buttons">
+        <button type="button" id="btn-vm-delete" class="ghost danger" hidden>Koppeling verwijderen</button>
+        <span class="spacer"></span>
+        <button type="button" id="btn-vm-test">Testen</button>
+        <button type="button" id="btn-vm-cancel">Annuleren</button>
+        <button type="submit" class="primary">Opslaan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-import">
+    <form id="form-import">
+      <h2>VM's importeren uit VMware</h2>
+      <p class="muted small">De aangevinkte VM's worden als server toegevoegd en aan hun VM gekoppeld voor snapshots.
+        Zonder login hieronder krijgen ze de status “Login nodig”; die stel je dan per server in via Bewerken.</p>
+      <div class="tablewrap scroll">
+        <table>
+          <thead><tr><th><input type="checkbox" id="imp-all" title="Alles aan/uit"></th>
+            <th>VM</th><th>Besturingssysteem</th><th>IP-adres</th><th></th></tr></thead>
+          <tbody id="imp-rows"></tbody>
+        </table>
+      </div>
+      <details>
+        <summary>Login meteen instellen (optioneel)</summary>
+        <div class="row">
+          <label class="grow">Linux-gebruiker <input name="linux_user" autocomplete="off"></label>
+          <label class="grow">Wachtwoord <input name="linux_password" type="password" autocomplete="new-password"></label>
+        </div>
+        <div class="row">
+          <label class="grow">Windows-gebruiker <input name="windows_user" autocomplete="off"></label>
+          <label class="grow">Wachtwoord <input name="windows_password" type="password" autocomplete="new-password"></label>
+        </div>
+      </details>
+      <p id="imp-msg" class="small" hidden></p>
+      <div class="buttons">
+        <span class="spacer"></span>
+        <button type="button" id="btn-imp-cancel">Sluiten</button>
+        <button type="submit" class="primary">Importeren</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-password">
+    <form id="form-password">
+      <h2>Wachtwoord wijzigen</h2>
+      <label>Huidig wachtwoord <input name="current" type="password" required autocomplete="current-password"></label>
+      <label>Nieuw wachtwoord (minimaal 10 tekens)
+        <input name="new" type="password" required minlength="10" autocomplete="new-password">
+      </label>
+      <label>Nieuw wachtwoord herhalen <input name="confirm" type="password" required autocomplete="new-password"></label>
+      <p id="pw-err" class="error" hidden></p>
+      <div class="buttons">
+        <span class="spacer"></span>
+        <button type="button" id="btn-pw-cancel">Annuleren</button>
+        <button type="submit" class="primary">Opslaan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-log">
+    <h2 id="log-title">Log</h2>
+    <div id="log-history" class="history"></div>
+    <pre id="log-body"></pre>
+    <div class="buttons"><span class="spacer"></span><button id="btn-log-close">Sluiten</button></div>
+  </dialog>
+
+  <dialog id="dlg-updates">
+    <h2 id="upd-title">Updates</h2>
+    <div class="tablewrap scroll">
+      <table><thead><tr><th>Naam</th><th>Versie / KB</th><th></th></tr></thead><tbody id="upd-rows"></tbody></table>
+    </div>
+    <div class="buttons"><span class="spacer"></span><button id="btn-upd-close">Sluiten</button></div>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

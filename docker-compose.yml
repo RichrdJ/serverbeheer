@@ -1,0 +1,13 @@
+services:
+  serverbeheer:
+    build: .
+    container_name: serverbeheer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file: .env
+    volumes:
+      - serverbeheer-data:/data
+
+volumes:
+  serverbeheer-data:

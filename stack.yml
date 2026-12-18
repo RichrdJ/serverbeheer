@@ -1,0 +1,28 @@
+# Docker Swarm / Portainer-stack.
+#   docker stack deploy -c stack.yml serverbeheer
+#
+# Vervang GITHUB-GEBRUIKER door de eigenaar van de GitHub-repository (kleine letters).
+version: "3.8"
+
+services:
+  serverbeheer:
+    image: ghcr.io/GITHUB-GEBRUIKER/serverbeheer:latest
+    ports:
+      - "8080:8080"
+    environment:
+      CHECK_INTERVAL_MINUTES: "60"   # automatisch controleren, 0 = uit
+      COOKIE_SECURE: "false"         # true als de pagina via HTTPS wordt aangeboden
+    volumes:
+      - serverbeheer-data:/data
+    deploy:
+      # Altijd precies één exemplaar: de database en lopende taken zijn niet gedeeld.
+      replicas: 1
+      restart_policy:
+        condition: any
+      # Het volume staat lokaal op één node. Bij meerdere nodes: zet de container vast
+      # op de node waar de data staat, bijvoorbeeld:
+      # placement:
+      #   constraints: [node.hostname == docker01]
+
+volumes:
+  serverbeheer-data:

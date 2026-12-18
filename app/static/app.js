@@ -1,0 +1,413 @@
+'use strict';
+const $ = (s) => document.querySelector(s);
+const KIND = { check: 'Controleren', update: 'Updaten', update_reboot: 'Updaten + herstarten', reboot: 'Herstarten' };
+
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, '');
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) {
+    if (k == null || k === false) continue;
+    e.append(k.nodeType ? k : document.createTextNode(k));
+  }
+  return e;
+}
+
+async function api(method, url, body) {
+  const r = await fetch(url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (r.status === 401) { location.href = '/login'; throw new Error('401'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const det = d.detail;
+    throw new Error(Array.isArray(det) ? det.map((x) => x.msg).join('; ') : det || r.statusText);
+  }
+  return d;
+}
+
+function showError(msg) {
+  const e = $('#err');
+  e.textContent = msg || '';
+  e.hidden = !msg;
+}
+
+function ago(ts) {
+  if (!ts) return 'nooit';
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return 'zojuist';
+  if (s < 3600) return Math.floor(s / 60) + ' min geleden';
+  if (s < 86400) return Math.floor(s / 3600) + ' uur geleden';
+  return Math.floor(s / 86400) + ' dagen geleden';
+}
+
+function uptime(sec) {
+  if (!sec) return '';
+  const d = Math.floor(sec / 86400), u = Math.floor((sec % 86400) / 3600);
+  return d ? `${d}d ${u}u` : `${u}u ${Math.floor((sec % 3600) / 60)}m`;
+}
+
+function time(ts) {
+  return ts ? new Date(ts * 1000).toLocaleString('nl-NL', { dateStyle: 'short', timeStyle: 'short' }) : '';
+}
+
+// ------------------------------------------------------------------ tabel
+
+let servers = [];
+let vmware = { configured: false };
+
+async function load() {
+  try {
+    servers = await api('GET', '/api/servers');
+    render();
+  } catch (e) {
+    if (e.message !== '401') showError('Kan de serverlijst niet laden: ' + e.message);
+  }
+}
+
+function running(s) {
+  return s.last_job && s.last_job.status === 'running' ? s.last_job : null;
+}
+
+function render() {
+  const tb = $('#rows');
+  tb.replaceChildren();
+  if (!servers.length) {
+    tb.append(h('tr', {}, h('td', { colspan: 7, class: 'empty' }, 'Nog geen servers. Klik op “Server toevoegen”.')));
+  }
+  let totalUpd = 0, needReboot = 0, offline = 0;
+  for (const s of servers) {
+    const st = s.status || {};
+    const job = running(s);
+    const upd = st.updates || [];
+    const sec = upd.filter((u) => u.security).length;
+    const known = !!st.checked_at;
+    if (known && st.online) { totalUpd += upd.length; if (st.reboot_required) needReboot++; }
+    if (known && !st.online) offline++;
+
+    let status;
+    const off = !!job || s.needs_login;
+    if (job) status = h('span', { class: 'badge busy' }, KIND[job.kind] + '…');
+    else if (s.needs_login) status = h('span', { class: 'badge warn', title: 'Stel de login in via Bewerken' }, 'Login nodig');
+    else if (!known) status = h('span', { class: 'badge' }, 'Onbekend');
+    else if (st.online) status = h('span', { class: 'badge ok' }, 'Online');
+    else status = h('span', { class: 'badge bad' }, 'Onbereikbaar');
+
+    let updCell = '—';
+    if (known && st.online) {
+      updCell = upd.length
+        ? h('button', { class: 'link', onclick: () => showUpdates(s) },
+            `${upd.length} beschikbaar`, sec ? h('span', { class: 'badge bad small' }, `${sec} beveiliging`) : null)
+        : h('span', { class: 'muted' }, 'Up-to-date');
+    }
+
+    tb.append(h('tr', {},
+      h('td', {}, h('strong', {}, s.name), h('div', { class: 'muted small' }, `${s.host}:${s.port}`)),
+      h('td', {}, st.os_name || (s.os === 'windows' ? 'Windows' : 'Ubuntu'),
+        st.online && st.uptime ? h('div', { class: 'muted small' }, 'uptime ' + uptime(st.uptime)) : null),
+      h('td', {}, status, known && !st.online && !job && !s.needs_login
+        ? h('div', { class: 'error small clamp', title: st.error || '', onclick: () => alert(st.error || '') }, st.error || '')
+        : null),
+      h('td', { class: 'nowrap' }, updCell),
+      h('td', {}, known && st.online && st.reboot_required ? h('span', { class: 'badge warn' }, 'Nodig') : '—'),
+      h('td', { class: 'muted nowrap' }, ago(st.checked_at)),
+      h('td', { class: 'actions' },
+        h('button', { disabled: off, onclick: () => act(s, 'check') }, 'Controleren'),
+        h('button', { disabled: off, class: upd.length ? 'primary' : '', onclick: () => act(s, 'update') }, 'Updaten'),
+        h('button', { disabled: off, onclick: () => act(s, 'update_reboot') }, 'Updaten + herstarten'),
+        h('button', { disabled: off, onclick: () => act(s, 'reboot') }, 'Herstarten'),
+        h('button', { class: 'ghost', disabled: !s.last_job, onclick: () => showLog(s) }, 'Log'),
+        h('button', { class: 'ghost', onclick: () => openForm(s) }, 'Bewerken'),
+        h('button', { class: 'ghost danger', disabled: !!job, onclick: () => remove(s) }, 'Verwijderen'))));
+  }
+  $('#summary').textContent = servers.length
+    ? `${servers.length} servers · ${totalUpd} updates · ${needReboot} herstart nodig · ${offline} onbereikbaar`
+    : '';
+}
+
+async function act(s, kind) {
+  const snap = vmware.configured && s.snapshot
+    ? '\n\nEr wordt eerst een VMware-snapshot gemaakt.'
+    : '\n\nLet op: er wordt GEEN VMware-snapshot gemaakt.';
+  if (kind === 'update' && !confirm(`Alle beschikbare updates installeren op ${s.name}?${snap}`)) return;
+  if (kind === 'update_reboot' && !confirm(
+    `Alle beschikbare updates installeren op ${s.name} en de server daarna direct herstarten?${snap}`)) return;
+  if (kind === 'reboot' && !confirm(`${s.name} nu herstarten?`)) return;
+  showError('');
+  try {
+    const r = await api('POST', `/api/servers/${s.id}/${kind}`);
+    await load();
+    if (kind !== 'check') showLog(s, r.job_id);
+  } catch (e) { showError(e.message); }
+}
+
+async function remove(s) {
+  if (!confirm(`${s.name} uit ServerBeheer verwijderen? (De server zelf blijft ongemoeid.)`)) return;
+  try { await api('DELETE', `/api/servers/${s.id}`); await load(); } catch (e) { showError(e.message); }
+}
+
+// --------------------------------------------------------------- updates
+
+function showUpdates(s) {
+  $('#upd-title').textContent = `Updates voor ${s.name}`;
+  const rows = (s.status.updates || []).map((u) => h('tr', {},
+    h('td', {}, u.name), h('td', { class: 'muted' }, u.version || ''),
+    h('td', {}, u.security ? h('span', { class: 'badge bad small' }, 'beveiliging') : null)));
+  $('#upd-rows').replaceChildren(...rows);
+  $('#dlg-updates').showModal();
+}
+$('#btn-upd-close').addEventListener('click', () => $('#dlg-updates').close());
+
+// ------------------------------------------------------------------- log
+
+let logTimer = null;
+
+async function showLog(s, jobId) {
+  clearTimeout(logTimer);
+  $('#log-title').textContent = `Log — ${s.name}`;
+  $('#log-body').textContent = '';
+  $('#dlg-log').open || $('#dlg-log').showModal();
+  try {
+    const jobs = await api('GET', `/api/servers/${s.id}/jobs`);
+    const current = jobId || (jobs[0] && jobs[0].id);
+    $('#log-history').replaceChildren(...jobs.slice(0, 12).map((j) =>
+      h('button', { class: 'chip' + (j.id === current ? ' active' : ''), onclick: () => showLog(s, j.id) },
+        `${KIND[j.kind]} ${time(j.started)}`, j.status === 'failed' ? ' ✕' : j.status === 'running' ? ' …' : '')));
+    if (current) pollJob(current);
+  } catch (e) { $('#log-body').textContent = e.message; }
+}
+
+async function pollJob(id) {
+  try {
+    const j = await api('GET', `/api/jobs/${id}`);
+    const pre = $('#log-body');
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+    pre.textContent = j.log + (j.status === 'running' ? '\n… bezig' : j.status === 'ok' ? '\n✓ Voltooid' : '\n✕ Mislukt');
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+    if (j.status === 'running' && $('#dlg-log').open) logTimer = setTimeout(() => pollJob(id), 2000);
+    else load();
+  } catch (e) { /* venster gesloten of sessie verlopen */ }
+}
+$('#btn-log-close').addEventListener('click', () => $('#dlg-log').close());
+$('#dlg-log').addEventListener('close', () => clearTimeout(logTimer));
+
+// -------------------------------------------------------------- formulier
+
+const form = $('#form-server');
+let editing = null;
+
+function syncForm() {
+  const win = form.os.value === 'windows';
+  const key = !win && form.auth.value === 'key';
+  $('#f-auth').hidden = win;
+  $('#f-key').hidden = !key;
+  $('#f-winrm').hidden = !win;
+  form.port.placeholder = win ? (form.winrm_ssl.checked ? '5986' : '5985') : '22';
+  $('#pw-label').textContent = key ? 'Sudo-wachtwoord (optioneel)' : 'Wachtwoord';
+  form.password.placeholder = editing ? 'leeg laten = ongewijzigd' : '';
+  form.private_key.placeholder = editing && editing.auth === 'key'
+    ? 'leeg laten = ongewijzigd' : '-----BEGIN OPENSSH PRIVATE KEY-----';
+  $('#form-hint').textContent = win
+    ? 'Vereist een account met beheerdersrechten en ingeschakelde WinRM (Enable-PSRemoting). Domeinaccount: DOMEIN\\gebruiker.'
+    : 'De gebruiker moet sudo-rechten hebben (of root zijn). Bij key-login zonder sudo-wachtwoord is NOPASSWD nodig.';
+}
+
+function openForm(s) {
+  editing = s || null;
+  form.reset();
+  $('#form-title').textContent = s ? `${s.name} bewerken` : 'Server toevoegen';
+  $('#form-err').hidden = true;
+  $('#btn-hostkey').hidden = !(s && s.os === 'ubuntu' && s.has_hostkey);
+  if (s) {
+    form.name.value = s.name; form.os.value = s.os; form.host.value = s.host; form.port.value = s.port;
+    form.username.value = s.username; form.auth.value = s.auth;
+    form.winrm_ssl.checked = s.winrm_ssl; form.winrm_verify.checked = s.winrm_verify;
+    form.snapshot.checked = s.snapshot; form.vm_name.value = s.vm_name || '';
+  }
+  syncForm();
+  $('#dlg-server').showModal();
+}
+
+form.os.addEventListener('change', () => { form.port.value = ''; syncForm(); });
+form.auth.addEventListener('change', syncForm);
+form.winrm_ssl.addEventListener('change', syncForm);
+$('#btn-add').addEventListener('click', () => openForm());
+$('#btn-cancel').addEventListener('click', () => $('#dlg-server').close());
+
+$('#btn-hostkey').addEventListener('click', async () => {
+  if (!confirm('Opgeslagen SSH host key wissen? Bij de volgende verbinding wordt de nieuwe key vertrouwd.')) return;
+  await api('POST', `/api/servers/${editing.id}/reset-hostkey`);
+  $('#btn-hostkey').hidden = true;
+});
+
+form.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const body = {
+    name: form.name.value, os: form.os.value, host: form.host.value,
+    port: form.port.value ? Number(form.port.value) : null,
+    username: form.username.value, auth: form.auth.value,
+    password: form.password.value, private_key: form.private_key.value,
+    winrm_ssl: form.winrm_ssl.checked, winrm_verify: form.winrm_verify.checked,
+    snapshot: form.snapshot.checked, vm_name: form.vm_name.value,
+  };
+  try {
+    if (editing) await api('PUT', `/api/servers/${editing.id}`, body);
+    else await api('POST', '/api/servers', body);
+    $('#dlg-server').close();
+    load();
+  } catch (e) {
+    $('#form-err').textContent = e.message;
+    $('#form-err').hidden = false;
+  }
+});
+
+// ------------------------------------------------------------------ kop
+
+$('#btn-check-all').addEventListener('click', async () => {
+  try { await api('POST', '/api/check-all'); load(); } catch (e) { showError(e.message); }
+});
+// ---------------------------------------------------------------- VMware
+
+async function loadVmware() {
+  try {
+    vmware = await api('GET', '/api/vmware');
+    $('#btn-vmware').textContent = vmware.configured ? 'VMware ✓' : 'VMware koppelen';
+    $('#btn-import').hidden = !vmware.configured;
+  } catch (e) { /* genegeerd; volgende poging bij openen */ }
+}
+
+// ---------------------------------------------------------- VM's importeren
+
+const impForm = $('#form-import');
+function impMsg(text, ok) {
+  const m = $('#imp-msg');
+  m.textContent = text || '';
+  m.className = 'small ' + (ok ? 'muted' : 'error');
+  m.hidden = !text;
+}
+function impRows(vms) {
+  if (!vms.length) return [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'Geen VM’s gevonden.'))];
+  return vms.map((v) => {
+    const can = !v.linked && !!v.os;
+    const note = v.linked ? 'Al gekoppeld' : !v.os ? 'Niet ondersteund' : !v.powered_on ? 'Staat uit'
+      : !v.ip ? 'Geen IP bekend' : '';
+    return h('tr', {},
+      h('td', {}, h('input', { type: 'checkbox', value: v.name, disabled: !can, checked: can && v.powered_on && !!v.ip })),
+      h('td', {}, h('strong', {}, v.name)),
+      h('td', {}, v.guest || '—'),
+      h('td', { class: 'muted' }, v.ip || v.hostname || '—'),
+      h('td', { class: 'muted small' }, note));
+  });
+}
+async function openImport() {
+  impForm.reset();
+  impMsg('');
+  $('#imp-rows').replaceChildren(h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'VM’s ophalen uit VMware…')));
+  $('#dlg-import').open || $('#dlg-import').showModal();
+  try {
+    $('#imp-rows').replaceChildren(...impRows(await api('GET', '/api/vmware/vms')));
+  } catch (e) {
+    $('#imp-rows').replaceChildren();
+    impMsg(e.message);
+  }
+}
+$('#btn-import').addEventListener('click', openImport);
+$('#btn-imp-cancel').addEventListener('click', () => $('#dlg-import').close());
+$('#imp-all').addEventListener('change', (ev) => {
+  document.querySelectorAll('#imp-rows input:not(:disabled)').forEach((i) => { i.checked = ev.target.checked; });
+});
+impForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const names = [...document.querySelectorAll('#imp-rows input:checked')].map((i) => i.value);
+  if (!names.length) return impMsg('Vink minstens één VM aan.');
+  impMsg('Importeren…', true);
+  try {
+    const r = await api('POST', '/api/vmware/import', {
+      names,
+      linux_user: impForm.linux_user.value, linux_password: impForm.linux_password.value,
+      windows_user: impForm.windows_user.value, windows_password: impForm.windows_password.value,
+    });
+    await load();
+    await openImport();
+    impMsg(`${r.added} server(s) toegevoegd.` + (r.skipped.length ? ' Overgeslagen: ' + r.skipped.join('; ') : ''), !r.skipped.length);
+  } catch (e) { impMsg(e.message); }
+});
+
+const vmForm = $('#form-vmware');
+function vmMsg(text, ok) {
+  const m = $('#vm-msg');
+  m.textContent = text || '';
+  m.className = 'small ' + (ok ? 'muted' : 'error');
+  m.hidden = !text;
+}
+function vmBody() {
+  return {
+    host: vmForm.host.value, port: vmForm.port.value ? Number(vmForm.port.value) : 443,
+    username: vmForm.username.value, password: vmForm.password.value,
+    verify: vmForm.verify.checked, cleanup: vmForm.cleanup.checked,
+  };
+}
+$('#btn-vmware').addEventListener('click', () => {
+  vmForm.reset();
+  vmMsg('');
+  if (vmware.configured) {
+    vmForm.host.value = vmware.host; vmForm.port.value = vmware.port; vmForm.username.value = vmware.username;
+    vmForm.verify.checked = vmware.verify; vmForm.cleanup.checked = vmware.cleanup;
+  }
+  vmForm.password.placeholder = vmware.configured ? 'leeg laten = ongewijzigd' : '';
+  $('#btn-vm-delete').hidden = !vmware.configured;
+  $('#dlg-vmware').showModal();
+});
+$('#btn-vm-cancel').addEventListener('click', () => $('#dlg-vmware').close());
+$('#btn-vm-test').addEventListener('click', async () => {
+  if (!vmForm.reportValidity()) return;
+  vmMsg('Verbinden…', true);
+  try { vmMsg('Verbonden: ' + (await api('POST', '/api/vmware/test', vmBody())).info, true); }
+  catch (e) { vmMsg(e.message); }
+});
+$('#btn-vm-delete').addEventListener('click', async () => {
+  if (!confirm('VMware-koppeling verwijderen? Er worden dan geen snapshots meer gemaakt vóór updates.')) return;
+  await api('DELETE', '/api/vmware');
+  $('#dlg-vmware').close();
+  loadVmware();
+});
+vmForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  try {
+    await api('PUT', '/api/vmware', vmBody());
+    $('#dlg-vmware').close();
+    loadVmware();
+  } catch (e) { vmMsg(e.message); }
+});
+
+const pwForm = $('#form-password');
+$('#btn-password').addEventListener('click', () => {
+  pwForm.reset();
+  $('#pw-err').hidden = true;
+  $('#dlg-password').showModal();
+});
+$('#btn-pw-cancel').addEventListener('click', () => $('#dlg-password').close());
+pwForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const fail = (msg) => { $('#pw-err').textContent = msg; $('#pw-err').hidden = false; };
+  if (pwForm.new.value !== pwForm.confirm.value) return fail('De nieuwe wachtwoorden zijn niet gelijk');
+  try {
+    await api('POST', '/api/password', { current: pwForm.current.value, new: pwForm.new.value });
+    $('#dlg-password').close();
+  } catch (e) { fail(e.message); }
+});
+
+$('#btn-logout').addEventListener('click', async () => {
+  await api('POST', '/api/logout');
+  location.href = '/login';
+});
+
+loadVmware();
+load();
+setInterval(load, 5000);

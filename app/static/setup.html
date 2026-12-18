@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account aanmaken — ServerBeheer</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <form id="login" class="login" data-endpoint="/api/setup">
+    <h2>Welkom bij ServerBeheer</h2>
+    <p class="muted">Maak het beheeraccount aan waarmee je voortaan inlogt.</p>
+    <label>Gebruikersnaam <input name="username" required autofocus autocomplete="username" maxlength="60"></label>
+    <label>Wachtwoord (minimaal 10 tekens)
+      <input name="password" type="password" required minlength="10" autocomplete="new-password">
+    </label>
+    <label>Wachtwoord herhalen
+      <input name="confirm" type="password" required autocomplete="new-password">
+    </label>
+    <p id="err" class="error" hidden></p>
+    <button class="primary" type="submit">Account aanmaken</button>
+  </form>
+  <script src="/static/login.js"></script>
+</body>
+</html>

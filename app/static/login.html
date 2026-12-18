@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inloggen — ServerBeheer</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <form id="login" class="login">
+    <h2>ServerBeheer</h2>
+    <label>Gebruikersnaam <input name="username" required autofocus autocomplete="username"></label>
+    <label>Wachtwoord <input name="password" type="password" required autocomplete="current-password"></label>
+    <p id="err" class="error" hidden></p>
+    <button class="primary" type="submit">Inloggen</button>
+  </form>
+  <script src="/static/login.js"></script>
+</body>
+</html>
