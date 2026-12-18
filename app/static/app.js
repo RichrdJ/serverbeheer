@@ -103,14 +103,52 @@ function running(s) {
   return s.last_job && s.last_job.status === 'running' ? s.last_job : null;
 }
 
+// Monitoring: tegels bovenaan, tevens filter op de tabel.
+const isOn = (s) => !!(s.status && s.status.checked_at && s.status.online);
+const isEol = (st) => !!(st.support && st.support.eol && !st.support.pro && new Date(st.support.eol + 'T00:00:00') < Date.now());
+const FILTERS = {
+  updates: (s) => isOn(s) && (s.status.updates || []).length > 0,
+  security: (s) => isOn(s) && (s.status.updates || []).some((u) => u.security),
+  reboot: (s) => isOn(s) && !!s.status.reboot_required,
+  disk: (s) => isOn(s) && (s.status.disks || []).some((d) => d.pct >= 90),
+  eol: (s) => isOn(s) && isEol(s.status),
+  offline: (s) => !!(s.status && s.status.checked_at && !s.status.online) || s.needs_login,
+};
+let filter = null;
+
+function renderTiles() {
+  const count = (k) => servers.filter(FILTERS[k]).length;
+  const online = servers.filter(isOn).length;
+  const tiles = [
+    [null, `${online} / ${servers.length}`, 'Servers online', online === servers.length ? 'ok' : 'warn'],
+    ['updates', count('updates'), 'Met updates', 'warn'],
+    ['security', count('security'), 'Met beveiligingsupdates', 'bad'],
+    ['reboot', count('reboot'), 'Herstart nodig', 'warn'],
+    ['disk', count('disk'), 'Schijf 90% of voller', 'bad'],
+    ['eol', count('eol'), 'Zonder ondersteuning', 'bad'],
+    ['offline', count('offline'), 'Onbereikbaar of login nodig', 'bad'],
+  ];
+  $('#tiles').hidden = !servers.length;
+  $('#tiles').replaceChildren(...tiles.map(([key, num, label, cls]) => h('button', {
+    class: 'tile ' + (key && !num ? 'zero' : cls) + (filter === key && key ? ' active' : ''),
+    title: key ? 'Klik om de tabel hierop te filteren' : 'Toon alle servers',
+    onclick: () => { filter = filter === key ? null : key; render(); },
+  }, h('span', { class: 'num' }, String(num)), h('span', { class: 'lbl' }, label))));
+}
+
 function render() {
+  renderTiles();
+  const shown = filter ? servers.filter(FILTERS[filter]) : servers;
   const tb = $('#rows');
   tb.replaceChildren();
+  if (servers.length && !shown.length) {
+    tb.append(h('tr', {}, h('td', { colspan: 7, class: 'empty' }, 'Geen servers in dit filter. Klik nogmaals op de tegel om alles te tonen.')));
+  }
   if (!servers.length) {
     tb.append(h('tr', {}, h('td', { colspan: 7, class: 'empty' }, 'Nog geen servers. Klik op “Server toevoegen”.')));
   }
   let totalUpd = 0, needReboot = 0, offline = 0;
-  for (const s of servers) {
+  for (const s of shown) {
     const st = s.status || {};
     const job = running(s);
     const upd = st.updates || [];
@@ -136,7 +174,8 @@ function render() {
     }
 
     tb.append(h('tr', {},
-      h('td', {}, h('strong', {}, s.name), h('div', { class: 'muted small' }, `${s.host}:${s.port}`)),
+      h('td', {}, h('button', { class: 'link name', title: 'Details bekijken', onclick: () => showDetail(s) }, s.name),
+        h('div', { class: 'muted small' }, `${s.host}:${s.port}`)),
       h('td', {}, st.os_name || (s.os === 'windows' ? 'Windows' : 'Ubuntu'),
         st.online && st.uptime ? h('div', { class: 'muted small' }, 'uptime ' + uptime(st.uptime)) : null,
         diskLine(st), supportBadge(st)),
@@ -156,10 +195,65 @@ function render() {
         h('button', { class: 'ghost', onclick: () => openForm(s) }, 'Bewerken'),
         h('button', { class: 'ghost danger', disabled: !!job, onclick: () => remove(s) }, 'Verwijderen'))));
   }
-  $('#summary').textContent = servers.length
-    ? `${servers.length} servers · ${totalUpd} updates · ${needReboot} herstart nodig · ${offline} onbereikbaar`
-    : '';
+  $('#summary').textContent = filter ? `${shown.length} van ${servers.length} servers getoond` : '';
 }
+
+// ---------------------------------------------------------------- details
+
+function supportText(st) {
+  const sp = st.support;
+  if (!sp || !sp.eol) return 'Onbekend';
+  const end = new Date(sp.eol + 'T00:00:00');
+  const when = end.toLocaleDateString('nl-NL', { month: 'long', year: 'numeric' });
+  if (end < Date.now()) return sp.pro ? `Ubuntu Pro actief (regulier afgelopen ${when})` : `Afgelopen sinds ${when}`;
+  return `Tot ${when}`;
+}
+
+async function showDetail(s) {
+  const st = s.status || {};
+  const on = isOn(s);
+  $('#det-title').textContent = s.name;
+  const facts = [
+    ['Adres', `${s.host}:${s.port}`],
+    ['Besturingssysteem', st.os_name || (s.os === 'windows' ? 'Windows' : 'Ubuntu')],
+    ['Status', s.needs_login ? 'Login nodig' : !st.checked_at ? 'Nog niet gecontroleerd' : on ? 'Online' : 'Onbereikbaar'],
+    ['Uptime', on && st.uptime ? uptime(st.uptime) : '—'],
+    ['Laatste controle', st.checked_at ? `${ago(st.checked_at)} (${time(st.checked_at)})` : 'nooit'],
+    ['Laatst bijgewerkt', s.last_update ? `${ago(s.last_update)} (${time(s.last_update)})` : 'nog niet via ServerBeheer'],
+    ['Ondersteuning', on ? supportText(st) : '—'],
+    ['Herstart nodig', on ? (st.reboot_required ? 'Ja' : 'Nee') : '—'],
+    ['VMware-snapshot vóór updaten', !vmware.configured ? 'geen koppeling' : s.snapshot ? `aan (${s.vm_name || 'VM automatisch zoeken'})` : 'uit'],
+  ];
+  $('#det-facts').replaceChildren(...facts.map(([k, v]) => h('div', {}, h('div', { class: 'muted small' }, k), h('div', {}, v))));
+  if (!on && st.error) $('#det-facts').append(h('div', { class: 'error small' }, st.error));
+
+  const disks = on ? (st.disks || []) : [];
+  $('#det-disks').replaceChildren(...(disks.length ? disks.map((d) => {
+    const fill = h('span', {});
+    fill.style.width = Math.min(100, d.pct) + '%';
+    return h('div', { class: 'disk' },
+      h('div', { class: 'line' }, h('strong', {}, d.mount), h('span', { class: 'muted' }, `${d.pct}% van ${d.total_gb} GB gebruikt`)),
+      h('div', { class: 'bar' + (d.pct >= 95 ? ' bad' : d.pct >= 90 ? ' warn' : '') }, fill));
+  }) : [h('p', { class: 'muted small' }, 'Geen gegevens. Klik op Controleren om ze op te halen.')]));
+
+  const upd = on ? (st.updates || []) : [];
+  $('#det-upd-title').textContent = `Beschikbare updates (${upd.length})`;
+  $('#det-updates').replaceChildren(...(upd.length ? upd.map((u) => h('tr', {},
+    h('td', {}, u.name), h('td', { class: 'muted' }, u.version || ''),
+    h('td', {}, u.security ? h('span', { class: 'badge bad small' }, 'beveiliging') : null)))
+    : [h('tr', {}, h('td', { class: 'muted' }, on ? 'Geen updates beschikbaar.' : 'Onbekend.'))]));
+
+  $('#det-jobs').replaceChildren(h('span', { class: 'muted small' }, 'Laden…'));
+  $('#dlg-detail').showModal();
+  try {
+    const jobs = (await api('GET', `/api/servers/${s.id}/jobs`)).filter((j) => j.kind !== 'check').slice(0, 10);
+    $('#det-jobs').replaceChildren(...(jobs.length ? jobs.map((j) => h('button', {
+      class: 'chip', title: 'Log bekijken', onclick: () => { $('#dlg-detail').close(); showLog(s, j.id); },
+    }, `${KIND[j.kind]} ${time(j.started)}`, j.status === 'failed' ? ' ✕' : j.status === 'running' ? ' …' : ' ✓'))
+      : [h('span', { class: 'muted small' }, 'Nog geen updates, herstarts of snapshot-acties uitgevoerd.')]));
+  } catch (e) { $('#det-jobs').replaceChildren(h('span', { class: 'error small' }, e.message)); }
+}
+$('#btn-det-close').addEventListener('click', () => $('#dlg-detail').close());
 
 async function act(s, kind) {
   const snap = vmware.configured && s.snapshot

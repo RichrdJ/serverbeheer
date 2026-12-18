@@ -22,6 +22,7 @@
 
   <main>
     <p id="err" class="error" hidden></p>
+    <section id="tiles" class="tiles" aria-label="Overzicht"></section>
     <div class="tablewrap">
       <table>
         <thead>
@@ -106,6 +107,20 @@
         <button type="submit" class="primary">Opslaan</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="dlg-detail">
+    <h2 id="det-title">Server</h2>
+    <div id="det-facts" class="facts"></div>
+    <h3>Schijven</h3>
+    <div id="det-disks"></div>
+    <h3 id="det-upd-title">Beschikbare updates</h3>
+    <div class="tablewrap scroll short">
+      <table><tbody id="det-updates"></tbody></table>
+    </div>
+    <h3>Recente acties</h3>
+    <div id="det-jobs" class="history"></div>
+    <div class="buttons"><span class="spacer"></span><button id="btn-det-close">Sluiten</button></div>
   </dialog>
 
   <dialog id="dlg-snaps">

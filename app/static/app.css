@@ -53,6 +53,27 @@ button.link { border: 0; background: none; padding: 0; color: var(--accent); tex
 .badge.busy { background: var(--busy-bg); color: var(--busy); }
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 20px; width: min(560px, 94vw); }
 dialog#dlg-log, dialog#dlg-updates, dialog#dlg-import, dialog#dlg-snaps { width: min(900px, 94vw); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tile { text-align: left; padding: 12px 14px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
+.tile .num { display: block; font-size: 24px; font-weight: 700; line-height: 1.2; }
+.tile .lbl { display: block; font-size: 12px; color: var(--muted); }
+.tile.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tile.bad .num { color: var(--bad); }
+.tile.warn .num { color: var(--warn); }
+.tile.ok .num { color: var(--ok); }
+.tile.zero .num { color: var(--muted); }
+h3 { font-size: 13px; margin: 18px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+dialog#dlg-detail { width: min(760px, 94vw); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 20px; }
+.disk { margin-bottom: 10px; }
+.disk .line { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+.bar { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.bar span { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.bar.warn span { background: #d97706; }
+.bar.bad span { background: #dc2626; }
+.tablewrap.short { max-height: 26vh; }
+button.name { font-weight: 700; color: var(--text); text-decoration: none; text-align: left; }
+button.name:hover { color: var(--accent); text-decoration: underline; }
 .warntext { color: var(--warn); }
 .badge.below { margin: 4px 0 0; }
 [title] { cursor: default; }
