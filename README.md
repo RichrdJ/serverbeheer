@@ -21,7 +21,8 @@ naar `main` bouwt de workflow in `.github/workflows/docker.yml` het image en zet
 
 1. Zet deze map in een GitHub-repository en push naar `main`; wacht tot de workflow
    onder *Actions* groen is.
-2. Vervang in `stack.yml` `GITHUB-GEBRUIKER` door de eigenaar van de repository.
+2. In `stack.yml` staat het image `ghcr.io/richrdj/serverbeheer:latest`; pas dat alleen aan
+   als de repository onder een ander account komt te staan.
 3. Is de repository privé, log dan op de Docker-host eenmalig in met een GitHub-token
    met het recht `read:packages`:
 

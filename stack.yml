@@ -1,12 +1,12 @@
 # Docker Swarm / Portainer-stack.
 #   docker stack deploy -c stack.yml serverbeheer
 #
-# Vervang GITHUB-GEBRUIKER door de eigenaar van de GitHub-repository (kleine letters).
+# Het image komt uit de GitHub-repository RichrdJ/serverbeheer (imagenamen zijn altijd kleine letters).
 version: "3.8"
 
 services:
   serverbeheer:
-    image: ghcr.io/GITHUB-GEBRUIKER/serverbeheer:latest
+    image: ghcr.io/richrdj/serverbeheer:latest
     ports:
       - "8080:8080"
     environment:
