@@ -8,7 +8,7 @@ services:
   serverbeheer:
     image: ghcr.io/richrdj/serverbeheer:latest
     ports:
-      - "8080:8080"
+      - "9494:8080"
     environment:
       CHECK_INTERVAL_MINUTES: "60"   # automatisch controleren, 0 = uit
       COOKIE_SECURE: "false"         # true als de pagina via HTTPS wordt aangeboden

@@ -44,7 +44,7 @@ Bijwerken naar een nieuwe versie: push naar `main`, wacht op de workflow en voer
 
 ### Eerste keer openen
 
-Open daarna `http://<docker-host>:8080`. De eerste keer vraagt de pagina je een
+Open daarna `http://<docker-host>:9494`. De eerste keer vraagt de pagina je een
 beheeraccount aan te maken (gebruikersnaam + wachtwoord van minimaal 10 tekens); daarna
 log je daarmee in. Doe dit direct na het starten: zolang er geen account is, kan iedereen
 die de pagina bereikt het aanmaken. Het wachtwoord wijzig je later via
