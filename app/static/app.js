@@ -1,6 +1,9 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
-const KIND = { check: 'Controleren', update: 'Updaten', update_reboot: 'Updaten + herstarten', reboot: 'Herstarten' };
+const KIND = {
+  check: 'Controleren', update: 'Updaten', update_reboot: 'Updaten + herstarten', reboot: 'Herstarten',
+  snap_delete: 'Snapshot verwijderen', snap_revert: 'Snapshot terugzetten',
+};
 
 function h(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -57,6 +60,31 @@ function time(ts) {
   return ts ? new Date(ts * 1000).toLocaleString('nl-NL', { dateStyle: 'short', timeStyle: 'short' }) : '';
 }
 
+function diskLine(st) {
+  const d = st.disks || [];
+  if (!st.online || !d.length) return null;
+  const worst = d.reduce((a, b) => (b.pct > a.pct ? b : a));
+  const cls = worst.pct >= 95 ? 'error' : worst.pct >= 90 ? 'warntext' : 'muted';
+  return h('div', { class: cls + ' small', title: d.map((x) => `${x.mount}: ${x.pct}% van ${x.total_gb} GB`).join('\n') },
+    `schijf ${worst.mount} ${worst.pct}% vol`);
+}
+
+function supportBadge(st) {
+  const sp = st.support;
+  if (!st.online || !sp || !sp.eol) return null;
+  const end = new Date(sp.eol + 'T00:00:00');
+  const days = (end - Date.now()) / 86400000;
+  const when = end.toLocaleDateString('nl-NL', { month: 'short', year: 'numeric' });
+  if (days < 0 && sp.pro) return h('div', { class: 'muted small' }, 'Ubuntu Pro actief');
+  if (days < 0) {
+    return h('div', {}, h('span', {
+      class: 'badge bad below', title: 'Voor deze versie verschijnen geen reguliere beveiligingsupdates meer',
+    }, `Geen updates sinds ${when}`));
+  }
+  if (days < 180) return h('div', {}, h('span', { class: 'badge warn below' }, `Ondersteuning tot ${when}`));
+  return null;
+}
+
 // ------------------------------------------------------------------ tabel
 
 let servers = [];
@@ -110,11 +138,13 @@ function render() {
     tb.append(h('tr', {},
       h('td', {}, h('strong', {}, s.name), h('div', { class: 'muted small' }, `${s.host}:${s.port}`)),
       h('td', {}, st.os_name || (s.os === 'windows' ? 'Windows' : 'Ubuntu'),
-        st.online && st.uptime ? h('div', { class: 'muted small' }, 'uptime ' + uptime(st.uptime)) : null),
+        st.online && st.uptime ? h('div', { class: 'muted small' }, 'uptime ' + uptime(st.uptime)) : null,
+        diskLine(st), supportBadge(st)),
       h('td', {}, status, known && !st.online && !job && !s.needs_login
         ? h('div', { class: 'error small clamp', title: st.error || '', onclick: () => alert(st.error || '') }, st.error || '')
         : null),
-      h('td', { class: 'nowrap' }, updCell),
+      h('td', { class: 'nowrap' }, updCell,
+        s.last_update ? h('div', { class: 'muted small', title: time(s.last_update) }, 'bijgewerkt ' + ago(s.last_update)) : null),
       h('td', {}, known && st.online && st.reboot_required ? h('span', { class: 'badge warn' }, 'Nodig') : '—'),
       h('td', { class: 'muted nowrap' }, ago(st.checked_at)),
       h('td', { class: 'actions' },
@@ -176,7 +206,10 @@ async function showLog(s, jobId) {
   try {
     const jobs = await api('GET', `/api/servers/${s.id}/jobs`);
     const current = jobId || (jobs[0] && jobs[0].id);
-    $('#log-history').replaceChildren(...jobs.slice(0, 12).map((j) =>
+    // Toon alle acties, maar van de (uurlijkse) controles alleen de laatste paar.
+    let checks = 0;
+    const shown = jobs.filter((j) => j.id === current || j.kind !== 'check' || ++checks <= 4).slice(0, 14);
+    $('#log-history').replaceChildren(...shown.map((j) =>
       h('button', { class: 'chip' + (j.id === current ? ' active' : ''), onclick: () => showLog(s, j.id) },
         `${KIND[j.kind]} ${time(j.started)}`, j.status === 'failed' ? ' ✕' : j.status === 'running' ? ' …' : '')));
     if (current) pollJob(current);
@@ -279,8 +312,63 @@ async function loadVmware() {
     vmware = await api('GET', '/api/vmware');
     $('#btn-vmware').textContent = vmware.configured ? 'VMware ✓' : 'VMware koppelen';
     $('#btn-import').hidden = !vmware.configured;
+    $('#btn-snaps').hidden = !vmware.configured;
   } catch (e) { /* genegeerd; volgende poging bij openen */ }
 }
+
+// --------------------------------------------------------------- snapshots
+
+function snapMsg(text) {
+  $('#snap-msg').textContent = text || '';
+  $('#snap-msg').hidden = !text;
+}
+async function snapAct(sn, what) {
+  const s = servers.find((x) => x.id === sn.server_id);
+  const question = what === 'revert'
+    ? `${sn.server} TERUGZETTEN naar de snapshot van ${time(sn.created)}?\n\n`
+      + 'Alles wat daarna op deze server is veranderd (updates, data, instellingen) gaat verloren. '
+      + 'De server wordt hierbij opnieuw opgestart.'
+    : `Snapshot van ${sn.server} (${time(sn.created)}) verwijderen? Terugzetten naar dat moment kan daarna niet meer.`;
+  if (!confirm(question)) return;
+  try {
+    const r = await api('POST', `/api/servers/${sn.server_id}/snapshots/${sn.id}/${what}`);
+    $('#dlg-snaps').close();
+    await load();
+    if (s) showLog(s, r.job_id);
+  } catch (e) { snapMsg(e.message); }
+}
+async function openSnaps() {
+  snapMsg('');
+  const body = $('#snap-rows');
+  body.replaceChildren(h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'Snapshots ophalen uit VMware…')));
+  $('#dlg-snaps').open || $('#dlg-snaps').showModal();
+  try {
+    const list = await api('GET', '/api/vmware/snapshots');
+    if (!list.length) {
+      body.replaceChildren(h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'Er staan geen ServerBeheer-snapshots.')));
+      return;
+    }
+    const keep = vmware.retention_days || 0;
+    body.replaceChildren(...list.map((sn) => {
+      const days = (Date.now() / 1000 - sn.created) / 86400;
+      return h('tr', {},
+        h('td', {}, h('strong', {}, sn.server)),
+        h('td', { class: 'muted' }, sn.vm),
+        h('td', {}, sn.name),
+        h('td', { class: 'nowrap' + (days > 3 ? ' warntext' : ' muted'), title: time(sn.created) },
+          ago(sn.created), keep ? h('div', { class: 'muted small' }, `wordt verwijderd na ${keep} dagen`) : null),
+        h('td', { class: 'actions' },
+          h('button', { onclick: () => snapAct(sn, 'revert') }, 'Terugzetten'),
+          h('button', { class: 'ghost danger', onclick: () => snapAct(sn, 'delete') }, 'Verwijderen')));
+    }));
+  } catch (e) {
+    body.replaceChildren();
+    snapMsg(e.message);
+  }
+}
+$('#btn-snaps').addEventListener('click', openSnaps);
+$('#btn-snap-refresh').addEventListener('click', openSnaps);
+$('#btn-snap-close').addEventListener('click', () => $('#dlg-snaps').close());
 
 // ---------------------------------------------------------- VM's importeren
 
@@ -351,6 +439,7 @@ function vmBody() {
     host: vmForm.host.value, port: vmForm.port.value ? Number(vmForm.port.value) : 443,
     username: vmForm.username.value, password: vmForm.password.value,
     verify: vmForm.verify.checked, cleanup: vmForm.cleanup.checked,
+    retention_days: vmForm.retention_days.value ? Number(vmForm.retention_days.value) : 0,
   };
 }
 $('#btn-vmware').addEventListener('click', () => {
@@ -359,6 +448,7 @@ $('#btn-vmware').addEventListener('click', () => {
   if (vmware.configured) {
     vmForm.host.value = vmware.host; vmForm.port.value = vmware.port; vmForm.username.value = vmware.username;
     vmForm.verify.checked = vmware.verify; vmForm.cleanup.checked = vmware.cleanup;
+    vmForm.retention_days.value = vmware.retention_days || 0;
   }
   vmForm.password.placeholder = vmware.configured ? 'leeg laten = ongewijzigd' : '';
   $('#btn-vm-delete').hidden = !vmware.configured;

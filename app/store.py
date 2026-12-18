@@ -98,6 +98,8 @@ x("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NUL
 _cols = {r["name"] for r in q("PRAGMA table_info(servers)")}
 if "vm_name" not in _cols:
     x("ALTER TABLE servers ADD COLUMN vm_name TEXT NOT NULL DEFAULT ''")
+if "last_update" not in _cols:
+    x("ALTER TABLE servers ADD COLUMN last_update REAL")
 if "snapshot" not in _cols:
     x("ALTER TABLE servers ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 1")
 

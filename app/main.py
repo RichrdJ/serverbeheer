@@ -167,7 +167,7 @@ def _do_check(sid: int, log) -> None:
     log(f"{n} update(s) beschikbaar" + (", herstart nodig" if st["reboot_required"] else "") + ".")
 
 
-def _run_job(job_id: int, sid: int, kind: str) -> None:
+def _run_job(job_id: int, sid: int, kind: str, arg: Optional[str] = None) -> None:
     def log(msg: str, nl: bool = True) -> None:
         if nl and not msg.endswith("\n"):
             msg += "\n"
@@ -185,6 +185,7 @@ def _run_job(job_id: int, sid: int, kind: str) -> None:
                     # Mislukt de snapshot, dan wordt er niet geüpdatet.
                     vmware.snapshot(cfg, s, log)
                 remote.update(s, log)
+                store.x("UPDATE servers SET last_update=? WHERE id=?", (time.time(), sid))
                 if kind == "update_reboot":
                     # Alleen bereikt als het updaten gelukt is; bij een fout wordt niet herstart.
                     log("\nUpdates geïnstalleerd. Server herstarten…")
@@ -197,6 +198,16 @@ def _run_job(job_id: int, sid: int, kind: str) -> None:
                 remote.reboot(s, log)
                 remote.wait_online(s, log)
                 _do_check(sid, log)
+            elif kind in ("snap_delete", "snap_revert"):
+                cfg = store.get_vmware()
+                if not cfg:
+                    raise remote.RemoteError("De VMware-koppeling is niet ingesteld")
+                if kind == "snap_delete":
+                    vmware.remove_snapshot(cfg, s, arg, log)
+                else:
+                    vmware.revert_snapshot(cfg, s, arg, log)
+                    remote.wait_online(s, log)
+                    _do_check(sid, log)
         except Exception as e:
             status = "failed"
             log(f"\nFOUT: {e}")
@@ -206,7 +217,7 @@ def _run_job(job_id: int, sid: int, kind: str) -> None:
                 _busy.pop(sid, None)
 
 
-def start_job(sid: int, kind: str) -> Optional[int]:
+def start_job(sid: int, kind: str, arg: Optional[str] = None) -> Optional[int]:
     row = store.q("SELECT username FROM servers WHERE id=?", (sid,))
     if not row or not row[0]["username"]:
         return None  # geïmporteerde server waarvoor nog geen login is ingesteld
@@ -218,13 +229,33 @@ def start_job(sid: int, kind: str) -> Optional[int]:
             (sid, kind, "running", time.time()),
         )
         _busy[sid] = job_id
-    store.x(
-        "DELETE FROM jobs WHERE server_id=? AND id NOT IN "
-        "(SELECT id FROM jobs WHERE server_id=? ORDER BY id DESC LIMIT 30)",
-        (sid, sid),
-    )
-    threading.Thread(target=_run_job, args=(job_id, sid, kind), daemon=True).start()
+    # Logs bewaren: de laatste 20 controles en apart de laatste 50 overige taken,
+    # zodat update-logs niet door de uurlijkse controles worden verdrongen.
+    for cond, keep in (("kind='check'", 20), ("kind!='check'", 50)):
+        store.x(
+            f"DELETE FROM jobs WHERE server_id=? AND {cond} AND id NOT IN "
+            f"(SELECT id FROM jobs WHERE server_id=? AND {cond} ORDER BY id DESC LIMIT {keep})",
+            (sid, sid),
+        )
+    threading.Thread(target=_run_job, args=(job_id, sid, kind, arg), daemon=True).start()
     return job_id
+
+
+def _snapshot_cleaner() -> None:
+    """Verwijdert elk uur eigen snapshots die ouder zijn dan de ingestelde bewaartermijn."""
+    time.sleep(300)
+    while True:
+        try:
+            cfg = store.get_vmware()
+            days = int((cfg or {}).get("retention_days") or 0)
+            if cfg and days > 0:
+                servers = store.q("SELECT id, name, host, vm_name FROM servers")
+                for sn in vmware.list_own_snapshots(cfg, servers):
+                    if time.time() - sn["created"] > days * 86400:
+                        start_job(sn["server_id"], "snap_delete", sn["id"])
+        except Exception as e:
+            print(f"Snapshot-opruiming mislukt: {e}", flush=True)
+        time.sleep(3600)
 
 
 def _scheduler() -> None:
@@ -243,6 +274,7 @@ def startup() -> None:
     )
     if CHECK_INTERVAL > 0:
         threading.Thread(target=_scheduler, daemon=True).start()
+    threading.Thread(target=_snapshot_cleaner, daemon=True).start()
 
 
 # ------------------------------------------------------------------ servers
@@ -282,6 +314,7 @@ class VMwareIn(BaseModel):
     password: str = ""
     verify: bool = False
     cleanup: bool = True
+    retention_days: int = Field(default=0, ge=0, le=365)  # 0 = nooit automatisch verwijderen
 
     @field_validator("host")
     @classmethod
@@ -352,6 +385,32 @@ def vmware_vms():
     return [{**vm, "linked": _is_linked(vm, servers)} for vm in _vmware_vms()]
 
 
+@app.get("/api/vmware/snapshots", dependencies=[Depends(require_login)])
+def vmware_snapshots():
+    cfg = store.get_vmware()
+    if not cfg:
+        raise HTTPException(409, "Stel eerst de VMware-koppeling in")
+    try:
+        return vmware.list_own_snapshots(cfg, store.q("SELECT id, name, host, vm_name FROM servers"))
+    except remote.RemoteError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/servers/{sid}/snapshots/{snap_id}/{what}", dependencies=[Depends(require_login)])
+def snapshot_action(sid: int, snap_id: str, what: Literal["revert", "delete"]):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", snap_id):
+        raise HTTPException(422, "Ongeldige snapshot")
+    s = store.server(sid)
+    if not s:
+        raise HTTPException(404, "Server niet gevonden")
+    if not s["username"]:
+        raise HTTPException(409, "Stel eerst de login voor deze server in via Bewerken")
+    job_id = start_job(sid, "snap_revert" if what == "revert" else "snap_delete", snap_id)
+    if job_id is None:
+        raise HTTPException(409, "Er loopt al een taak op deze server")
+    return {"job_id": job_id}
+
+
 class ImportIn(BaseModel):
     names: list[str] = Field(max_length=1000)
     linux_user: str = Field(default="", max_length=120)
@@ -406,6 +465,7 @@ def _public(s: dict) -> dict:
         "has_hostkey": bool(s["hostkey"]),
         "snapshot": bool(s["snapshot"]), "vm_name": s["vm_name"],
         "needs_login": not s["username"],
+        "last_update": s["last_update"],
         "status": json.loads(s["status"] or "{}"),
         "last_job": last[0] if last else None,
     }
@@ -512,5 +572,5 @@ def get_job(job_id: int):
 @app.get("/api/servers/{sid}/jobs", dependencies=[Depends(require_login)])
 def server_jobs(sid: int):
     return store.q(
-        "SELECT id, kind, status, started, finished FROM jobs WHERE server_id=? ORDER BY id DESC LIMIT 30", (sid,)
+        "SELECT id, kind, status, started, finished FROM jobs WHERE server_id=? ORDER BY id DESC LIMIT 70", (sid,)
     )

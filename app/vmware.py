@@ -1,4 +1,6 @@
 """VMware vSphere (vCenter of losse ESXi-host): snapshot maken vóór het updaten."""
+from __future__ import annotations
+
 import re
 import time
 
@@ -42,7 +44,8 @@ def _all_vms(content) -> list:
         view.Destroy()
 
 
-def _find_vm(content, s: dict):
+def _find_vm(content, s: dict, cache: dict | None = None):
+    """Zoekt de VM bij server s. Met 'cache' wordt de VM-lijst maar één keer opgehaald."""
     want = (s.get("vm_name") or "").strip()
     if not want:
         # Automatisch: eerst op IP/DNS-naam (vereist VMware Tools), anders op servernaam.
@@ -54,7 +57,10 @@ def _find_vm(content, s: dict):
         if vm:
             return vm
         want = s["name"].strip()
-    matches = [v for v in _all_vms(content) if v.name.lower() == want.lower()]
+    cache = cache if cache is not None else {}
+    if "vms" not in cache:
+        cache["vms"] = [(v.name.lower(), v) for v in _all_vms(content)]
+    matches = [v for name, v in cache["vms"] if name == want.lower()]
     if len(matches) == 1:
         return matches[0]
     if not matches:
@@ -133,6 +139,70 @@ def list_vms(cfg: dict) -> list:
         raise RemoteError(f"VMware-fout: {getattr(e, 'msg', None) or e}")
     finally:
         Disconnect(si)
+
+
+def list_own_snapshots(cfg: dict, servers: list) -> list:
+    """Alle snapshots die ServerBeheer zelf heeft gemaakt, voor de opgegeven servers."""
+    si = _connect(cfg)
+    try:
+        content, cache, out = si.RetrieveContent(), {}, []
+        for s in servers:
+            try:
+                vm = _find_vm(content, s, cache)
+            except RemoteError:
+                continue  # geen (unieke) VM bij deze server
+            for n in _own_snapshots(vm):
+                out.append({
+                    "server_id": s["id"], "server": s["name"], "vm": vm.name,
+                    "id": n.snapshot._moId, "name": n.name, "created": n.createTime.timestamp(),
+                })
+        return sorted(out, key=lambda x: x["created"])
+    except RemoteError:
+        raise
+    except Exception as e:
+        raise RemoteError(f"VMware-fout: {getattr(e, 'msg', None) or e}")
+    finally:
+        Disconnect(si)
+
+
+def _with_own_snapshot(cfg: dict, s: dict, snap_id: str, log, action) -> None:
+    """Zoekt een eigen snapshot op id en voert 'action(vm, node)' uit. Nooit op andermans snapshots."""
+    log(f"VMware: verbinden met {cfg['host']}…")
+    si = _connect(cfg)
+    try:
+        vm = _find_vm(si.RetrieveContent(), s)
+        node = next((n for n in _own_snapshots(vm) if n.snapshot._moId == snap_id), None)
+        if node is None:
+            raise RemoteError("Snapshot niet gevonden bij deze VM (mogelijk al verwijderd).")
+        action(vm, node)
+    except RemoteError:
+        raise
+    except Exception as e:
+        raise RemoteError(f"VMware-fout: {getattr(e, 'msg', None) or e}")
+    finally:
+        Disconnect(si)
+
+
+def remove_snapshot(cfg: dict, s: dict, snap_id: str, log) -> None:
+    def action(vm, node):
+        log(f"VMware: snapshot '{node.name}' van VM '{vm.name}' verwijderen…")
+        _wait(node.snapshot.RemoveSnapshot_Task(removeChildren=False))
+        log("VMware: snapshot verwijderd.")
+
+    _with_own_snapshot(cfg, s, snap_id, log, action)
+
+
+def revert_snapshot(cfg: dict, s: dict, snap_id: str, log) -> None:
+    def action(vm, node):
+        log(f"VMware: VM '{vm.name}' terugzetten naar snapshot '{node.name}'…")
+        _wait(node.snapshot.RevertToSnapshot_Task())
+        # Een snapshot zonder geheugen komt terug als uitgeschakelde VM.
+        if str(vm.runtime.powerState) != "poweredOn":
+            log("VMware: VM inschakelen…")
+            _wait(vm.PowerOnVM_Task())
+        log("VMware: teruggezet.\n")
+
+    _with_own_snapshot(cfg, s, snap_id, log, action)
 
 
 def snapshot(cfg: dict, s: dict, log) -> None:

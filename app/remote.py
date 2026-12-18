@@ -9,7 +9,7 @@ import time
 import paramiko
 from pypsrp.client import Client
 
-from . import store
+from . import store, support
 
 
 class RemoteError(Exception):
@@ -106,8 +106,27 @@ _LINUX_INFO = r"""
 echo "##OS"; ( . /etc/os-release 2>/dev/null; echo "$PRETTY_NAME" )
 echo "##UP"; cut -d. -f1 /proc/uptime
 echo "##REBOOT"; if [ -f /var/run/reboot-required ]; then echo yes; else echo no; fi
+echo "##VER"; ( . /etc/os-release 2>/dev/null; echo "$ID $VERSION_ID" )
+echo "##PRO"; ( pro status --format json 2>/dev/null || ua status --format json 2>/dev/null ) | grep -o '"attached": *[a-z]*' | head -n 1
+echo "##DISK"; LANG=C df -P -k -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | tail -n +2
 echo "##PKGS"; LANG=C apt list --upgradable 2>/dev/null
 """
+
+_SKIP_MOUNTS = ("/snap", "/run", "/dev", "/sys", "/proc", "/boot/efi", "/var/lib/docker")
+
+
+def _linux_disks(lines) -> list:
+    disks = []
+    for line in lines:
+        p = line.split()
+        if len(p) < 6 or not p[1].isdigit() or not p[2].isdigit() or not p[3].isdigit():
+            continue
+        total, used, avail = int(p[1]), int(p[2]), int(p[3])
+        mount = " ".join(p[5:])
+        if not total or not (used + avail) or mount.startswith(_SKIP_MOUNTS):
+            continue
+        disks.append({"mount": mount, "total_gb": round(total / 1048576, 1), "pct": round(100 * used / (used + avail))})
+    return disks
 
 _APT_UPGRADE = (
     "env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -y "
@@ -146,12 +165,17 @@ def _linux_check(s, log):
             "security": "-security" in source,
         })
     up = (sections.get("UP") or ["0"])[0].strip()
+    os_name = (sections.get("OS") or [""])[0].strip()
+    ver = ((sections.get("VER") or [""])[0].split() + ["", ""])[:2]
+    pro = "true" in " ".join(sections.get("PRO") or [])
     return {
         "online": True,
-        "os_name": (sections.get("OS") or [""])[0].strip(),
+        "os_name": os_name,
         "uptime": int(up) if up.isdigit() else 0,
         "reboot_required": (sections.get("REBOOT") or ["no"])[0].strip() == "yes",
         "updates": updates,
+        "disks": _linux_disks(sections.get("DISK") or []),
+        "support": support.info("ubuntu", os_name, ver[0], ver[1], pro),
     }
 
 
@@ -209,7 +233,8 @@ $u=@($r.Updates|ForEach-Object{@{
 }})
 $rb=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
 $o=Get-CimInstance Win32_OperatingSystem
-@{updates=$u;reboot_required=[bool]$rb;os_name=$o.Caption;uptime=[int]((Get-Date)-$o.LastBootUpTime).TotalSeconds}|ConvertTo-Json -Depth 4 -Compress
+$d=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'|ForEach-Object{@{mount=$_.DeviceID;total=[double]$_.Size;free=[double]$_.FreeSpace}})
+@{updates=$u;disks=$d;reboot_required=[bool]$rb;os_name=$o.Caption;uptime=[int]((Get-Date)-$o.LastBootUpTime).TotalSeconds}|ConvertTo-Json -Depth 4 -Compress
 """
 
 # Windows Update mag niet downloaden/installeren vanuit een WinRM-sessie.
@@ -263,12 +288,23 @@ def _win_check(s, log):
     updates = data.get("updates") or []
     if isinstance(updates, dict):
         updates = [updates]
+    raw_disks = data.get("disks") or []
+    if isinstance(raw_disks, dict):
+        raw_disks = [raw_disks]
+    disks = [
+        {"mount": d["mount"], "total_gb": round(d["total"] / 1024 ** 3, 1),
+         "pct": round(100 * (d["total"] - d["free"]) / d["total"])}
+        for d in raw_disks if d.get("total")
+    ]
+    os_name = data.get("os_name", "")
     return {
         "online": True,
-        "os_name": data.get("os_name", ""),
+        "os_name": os_name,
         "uptime": int(data.get("uptime") or 0),
         "reboot_required": bool(data.get("reboot_required")),
         "updates": updates,
+        "disks": disks,
+        "support": support.info("windows", os_name),
     }
 
 

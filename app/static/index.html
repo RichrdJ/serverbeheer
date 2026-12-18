@@ -13,6 +13,7 @@
     <span class="spacer"></span>
     <button id="btn-check-all">Alles controleren</button>
     <button id="btn-add" class="primary">Server toevoegen</button>
+    <button id="btn-snaps" hidden>Snapshots</button>
     <button id="btn-import" hidden>Importeren uit VMware</button>
     <button id="btn-vmware">VMware</button>
     <button id="btn-password" class="ghost">Wachtwoord wijzigen</button>
@@ -93,6 +94,9 @@
       <label>Wachtwoord <input name="password" type="password" autocomplete="new-password"></label>
       <label class="check"><input name="verify" type="checkbox"> Certificaat controleren</label>
       <label class="check"><input name="cleanup" type="checkbox" checked> Eerdere ServerBeheer-snapshots van de VM eerst verwijderen</label>
+      <label>ServerBeheer-snapshots automatisch verwijderen na (dagen, 0 = nooit)
+        <input name="retention_days" type="number" min="0" max="365" value="3">
+      </label>
       <p id="vm-msg" class="small" hidden></p>
       <div class="buttons">
         <button type="button" id="btn-vm-delete" class="ghost danger" hidden>Koppeling verwijderen</button>
@@ -102,6 +106,24 @@
         <button type="submit" class="primary">Opslaan</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="dlg-snaps">
+    <h2>VMware-snapshots</h2>
+    <p class="muted small">Alleen snapshots die ServerBeheer zelf vóór een update heeft gemaakt. Terugzetten zet de
+      hele VM terug naar dat moment: alles wat daarna op de server is veranderd, gaat verloren.</p>
+    <div class="tablewrap scroll">
+      <table>
+        <thead><tr><th>Server</th><th>VM</th><th>Snapshot</th><th>Leeftijd</th><th>Acties</th></tr></thead>
+        <tbody id="snap-rows"></tbody>
+      </table>
+    </div>
+    <p id="snap-msg" class="small error" hidden></p>
+    <div class="buttons">
+      <span class="spacer"></span>
+      <button id="btn-snap-refresh">Vernieuwen</button>
+      <button id="btn-snap-close">Sluiten</button>
+    </div>
   </dialog>
 
   <dialog id="dlg-import">

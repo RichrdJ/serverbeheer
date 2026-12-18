@@ -119,7 +119,31 @@ geïnstalleerd. Mislukt de snapshot, dan wordt er niet geüpdatet.
 - Standaard worden eerdere snapshots waarvan de naam met "ServerBeheer" begint eerst
   verwijderd, zodat er per VM maximaal één blijft staan. Andere snapshots blijven ongemoeid.
 - Het VMware-account heeft de rechten *Virtual machine > Snapshot management > Create
-  snapshot* en *Remove snapshot* nodig.
+  snapshot*, *Remove snapshot* en (voor terugzetten) *Revert to snapshot* en
+  *Interaction > Power on* nodig.
+
+### Snapshots beheren
+
+De knop **Snapshots** toont alle snapshots die ServerBeheer zelf heeft gemaakt, met hun
+leeftijd. Andere snapshots worden nooit getoond of aangeraakt.
+
+- **Terugzetten** zet de hele VM terug naar het moment van de snapshot, schakelt hem weer
+  in en controleert de server opnieuw. Alles wat daarna op de server is veranderd, gaat
+  verloren.
+- **Verwijderen** ruimt één snapshot op.
+- **Automatisch opruimen:** in het VMware-venster stel je in na hoeveel dagen snapshots
+  vanzelf worden verwijderd (0 = nooit). Dit wordt elk uur gecontroleerd.
+
+## Inzicht per server
+
+Bij elke controle worden ook opgehaald en in de tabel getoond:
+
+- **Schijfruimte:** de volste schijf, oranje vanaf 90% en rood vanaf 95%. Houd de muis
+  erboven voor alle schijven.
+- **Einde ondersteuning:** een rode melding als de versie geen reguliere beveiligingsupdates
+  meer krijgt (bijv. Ubuntu 18.04 zonder Ubuntu Pro), oranje als dat binnen zes maanden
+  afloopt. De datums in `app/support.py` zijn indicatief.
+- **Laatst bijgewerkt:** wanneer Updaten voor het laatst is geslaagd via ServerBeheer.
 
 ## VM's importeren uit VMware
 

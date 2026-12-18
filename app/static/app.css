@@ -52,7 +52,11 @@ button.link { border: 0; background: none; padding: 0; color: var(--accent); tex
 .badge.warn { background: var(--warn-bg); color: var(--warn); }
 .badge.busy { background: var(--busy-bg); color: var(--busy); }
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 20px; width: min(560px, 94vw); }
-dialog#dlg-log, dialog#dlg-updates, dialog#dlg-import { width: min(900px, 94vw); }
+dialog#dlg-log, dialog#dlg-updates, dialog#dlg-import, dialog#dlg-snaps { width: min(900px, 94vw); }
+.warntext { color: var(--warn); }
+.badge.below { margin: 4px 0 0; }
+[title] { cursor: default; }
+div[title] { cursor: help; }
 dialog#dlg-import .tablewrap { max-height: 40vh; }
 details { margin-top: 14px; }
 summary { cursor: pointer; margin-bottom: 10px; color: var(--muted); }
